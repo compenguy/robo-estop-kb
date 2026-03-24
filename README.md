@@ -108,6 +108,12 @@ Then in the IDE or CLI, choose the **Adafruit QT Py RP2040** board if your platf
 
 Both are listed in `platformio.ini` `lib_deps` and are installed automatically.
 
+## USB vendor ID, product ID, and strings
+
+On **Earle Philhower RP2040**, `TinyUSB_Device_Init()` runs **before** `setup()` and calls `TinyUSBDevice.begin()`, so the first enumeration may briefly use the board default (e.g. `239a:80f7` for QT Py RP2040). This firmware registers HID in `setup()`, then calls `setManufacturerDescriptor`, `setProductDescriptor`, `setID`, and **`detach()` / `attach()`** so the host re-enumerates with the composite keyboard + serial device and your chosen IDs.
+
+Edit **`USB_CUSTOM_VID`** and **`USB_CUSTOM_PID`** (and the string literals) in **`src/main.cpp`** if you want different values. Compile-time `USB_VID` in `platformio.ini` often does **not** affect the framework’s pre-`setup()` `begin()`, so runtime `setID` + re-enumeration is the reliable approach here.
+
 ## Adafruit TinyUSB and uploads
 
 This project uses the **Adafruit TinyUSB** stack (build flag `USE_TINYUSB`). You must call `Serial.begin(115200)` in `setup()` so the USB CDC port is available for automatic upload from the IDE/PlatformIO. If the board does not enter upload mode, hold **BOOT** and press **Reset**, then upload (or copy the `.uf2` to the RPI-RP2 drive).

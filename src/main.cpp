@@ -35,8 +35,15 @@
 #define LED_ON   200
 #define LED_OFF  0
 
-#define USB_VID  0x2E8A  // Raspberry Pi VID
-#define USB_PID  0x40B0  // Custom PID - (R)OBO
+// 0 = arcade default: INPUT_PULLUP, LOW when pressed. Set to 1 if your wiring reads
+// HIGH when pressed (uses INPUT_PULLDOWN on seesaw GPIO instead).
+#ifndef ROBO_BUTTON_ACTIVE_HIGH
+#define ROBO_BUTTON_ACTIVE_HIGH 0
+#endif
+
+// USB identity (applied in setup after HID is registered — see comment there).
+#define USB_CUSTOM_VID  0x2E8A
+#define USB_CUSTOM_PID  0x40B0
 
 // HID key usage codes (USB HID Usage Table 0x07)
 #define HID_KEY_SPACE     0x2C
@@ -55,6 +62,7 @@ static bool seesaw_ok = false;
 
 static uint8_t led_state = 0x00;
 static uint8_t last_buttons = 0xFF;
+static uint8_t last_logged_buttons = 0xFF;  // for Serial debug when bitmask changes
 
 // ---------------------------------------------------------------------------
 // HID report descriptor: Boot Keyboard (input) + LED indicators (output)
@@ -111,11 +119,20 @@ static void send_key(uint8_t usage) {
   key_report[2] = usage;
   for (int i = 3; i < 8; i++) key_report[i] = 0;
 
-  if (usb_hid.ready()) usb_hid.sendReport(0, key_report, sizeof(key_report));
+  // ready() is false until the host has finished enumerating; don't drop reports.
+  uint32_t t0 = millis();
+  while (!usb_hid.ready() && (millis() - t0) < 200) {
+    yield();
+  }
+  usb_hid.sendReport(0, key_report, sizeof(key_report));
   delay(20);
 
   key_report[2] = 0;  // release key
-  if (usb_hid.ready()) usb_hid.sendReport(0, key_report, sizeof(key_report));
+  t0 = millis();
+  while (!usb_hid.ready() && (millis() - t0) < 200) {
+    yield();
+  }
+  usb_hid.sendReport(0, key_report, sizeof(key_report));
 }
 
 static void send_estop_sequence()   { send_key(HID_KEY_SPACE); }
@@ -135,12 +152,16 @@ static const uint8_t sw_pins[]  = { SW1, SW2, SW3, SW4 };
 static const uint8_t pwm_pins[] = { PWM1, PWM2, PWM3, PWM4 };
 
 // ---------------------------------------------------------------------------
-// Read button state (bits 0-3 = buttons 1-4, active low)
+// Read button state (bits 0-3 = buttons 1-4; bit set = pressed)
 // ---------------------------------------------------------------------------
 static uint8_t read_buttons() {
   uint8_t b = 0;
   for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
+#if ROBO_BUTTON_ACTIVE_HIGH
+    if (seesaw.digitalRead(sw_pins[i])) b |= (1u << i);
+#else
     if (!seesaw.digitalRead(sw_pins[i])) b |= (1u << i);
+#endif
   }
   return b;
 }
@@ -185,17 +206,42 @@ static uint16_t get_report_callback(uint8_t report_id, hid_report_type_t report_
 // Setup
 // ---------------------------------------------------------------------------
 void setup() {
-  TinyUSBDevice.setManufacturerDescriptor("Robo");
-  TinyUSBDevice.setProductDescriptor("E-Stop Keyboard");
-  TinyUSBDevice.setID(USB_VID, USB_PID);
+  // CDC first: detach/attach below can reset the USB connection; starting Serial
+  // early maximizes chance of seeing diagnostics on ttyACM0 (re-open serial
+  // after replug if the port node changes).
+  Serial.begin(115200);
+  delay(150);
+  Serial.println();
+  Serial.println(F("=== E-Stop Keyboard: setup start ==="));
 
+  // Earle Philhower core calls TinyUSB_Device_Init() -> TinyUSBDevice.begin()
+  // before setup(), so USB is already up with the board default descriptor.
+  // Do not call TinyUSBDevice.begin() here (it would reset config via
+  // clearConfiguration()). Register HID, then patch VID/PID/strings and
+  // re-enumerate so the host sees the composite device and correct IDs.
+
+  // Mark as boot keyboard so the host treats this as a keyboard (evtest sees key events).
+  usb_hid.setBootProtocol(HID_ITF_PROTOCOL_KEYBOARD);
+  usb_hid.setPollInterval(2);
+  // Output (LED) reports use the control pipe; no separate interrupt OUT endpoint.
   usb_hid.setReportDescriptor(hid_keyboard_report_desc, sizeof(hid_keyboard_report_desc));
   usb_hid.setReportCallback(get_report_callback, set_report_callback);
   usb_hid.begin();
 
-  TinyUSBDevice.begin();
+  TinyUSBDevice.setManufacturerDescriptor("Robo");
+  TinyUSBDevice.setProductDescriptor("E-Stop Keyboard");
+  TinyUSBDevice.setID(USB_CUSTOM_VID, USB_CUSTOM_PID);
 
-  Serial.begin(115200);
+  TinyUSBDevice.detach();
+  delay(20);
+  TinyUSBDevice.attach();
+  delay(200);
+
+  // Do NOT call Serial.end() here: on Adafruit TinyUSB, Serial.end() invokes
+  // TinyUSBDevice.clearConfiguration(), which resets VID/PID to board defaults,
+  // wipes the HID interface from the config descriptor, and clears string overrides.
+  Serial.println(F("USB: detach/attach done (reopen serial monitor after replug if needed)."));
+  Serial.flush();
 
   Wire.setSDA(4);
   Wire.setSCL(5);
@@ -203,6 +249,7 @@ void setup() {
 
   if (!seesaw.begin(SEESAW_I2C_ADDR)) {
     seesaw_ok = false;
+    Serial.println(F("E-Stop KB: I2C seesaw not found at 0x3A (check STEMMA QT wiring)."));
     return;
   }
 
@@ -211,15 +258,26 @@ void setup() {
   seesaw.getProdDatecode(&pid, &year, &mon, &day);
   if (pid != 5296) {
     seesaw_ok = false;
+    Serial.print(F("E-Stop KB: wrong seesaw product ID "));
+    Serial.print(pid);
+    Serial.println(F(" (expected 5296 Arcade 1x4)."));
     return;
   }
 
   seesaw_ok = true;
+  Serial.println(F("E-Stop KB: Arcade 1x4 seesaw OK; buttons active."));
   for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
+#if ROBO_BUTTON_ACTIVE_HIGH
+    seesaw.pinMode(sw_pins[i], INPUT_PULLDOWN);
+#else
     seesaw.pinMode(sw_pins[i], INPUT_PULLUP);
+#endif
     seesaw.analogWrite(pwm_pins[i], LED_OFF);
   }
   last_buttons = read_buttons();
+  last_logged_buttons = last_buttons;
+  Serial.print(F("Initial switch bits (1=pressed): 0x"));
+  Serial.println(last_buttons, HEX);
 }
 
 // ---------------------------------------------------------------------------
@@ -232,11 +290,22 @@ void loop() {
   }
 
   uint8_t b = read_buttons();
+  if (b != last_logged_buttons) {
+    last_logged_buttons = b;
+    Serial.print(F("Switches: 0x"));
+    Serial.print(b, HEX);
+    Serial.println(F(" (bit0..3 = BTN1..4, 1=pressed)"));
+  }
+
   uint8_t pressed = b & ~last_buttons;
   last_buttons = b;
 
   for (uint8_t i = 0; i < NUM_BUTTONS; i++) {
-    if (pressed & (1u << i)) key_fns[i]();
+    if (pressed & (1u << i)) {
+      Serial.print(F("HID: sending button "));
+      Serial.println(i + 1);
+      key_fns[i]();
+    }
   }
 
   delay(10);
