@@ -1,8 +1,8 @@
 # Robo E-Stop Keyboard
 
-Arduino project for **Adafruit QT Py RP2040** with the **Stemma QT LED Arcade Button 1x4** I2C board. The device presents as a **USB HID Keyboard**; each of the four arcade buttons sends a hardcoded key sequence, and each button’s LED can be turned on or off via an **LED usage page**–style interface (HID keyboard LED report + Serial commands).
+Arduino sketch for **Adafruit QT Py RP2040** with the **Stemma QT LED Arcade Button 1x4** I2C board. The device presents as a **USB HID Keyboard**; each of the four arcade buttons sends a hardcoded key sequence, and each button’s LED can be turned on or off via an **LED usage page**–style interface (HID keyboard LED report + Serial debug).
 
-This firmware uses the **Adafruit TinyUSB** library for USB (HID Keyboard + CDC Serial).
+This firmware uses the **Adafruit TinyUSB** stack (select **USB Stack: Adafruit TinyUSB** in the Arduino IDE).
 
 ## Hardware
 
@@ -51,7 +51,7 @@ The firmware exposes:
 
 ## Button key sequences (hardcoded)
 
-Edit `src/main.cpp` to change what each button sends:
+Edit `robo-estop-kb.ino` to change what each button sends:
 
 | Button | Name     | Key sent   | Function in code              |
 |--------|----------|------------|--------------------------------|
@@ -60,7 +60,7 @@ Edit `src/main.cpp` to change what each button sends:
 | 3      | A-Stop   | Backspace  | `send_astop_sequence()`      |
 | 4      | Enable   | Backslash  | `send_enable_sequence()`     |
 
-To change key mappings, edit the `send_key()` calls in these functions or add new `HID_KEY_*` codes and use `send_key()` in `src/main.cpp`.
+To change key mappings, edit the `send_key()` calls in these functions or add new `HID_KEY_*` codes and use `send_key()` in `robo-estop-kb.ino`.
 
 ## LED control (HID indicator output report)
 
@@ -75,48 +75,65 @@ Each button has an LED. LED state is updated only via the HID **set_report** cal
 
 The callback checks `report_id` (0) and reads the 1-byte report data; the lower 4 bits drive the four LEDs. The host sends an output report with report ID 0; set bits turn the corresponding indicator LED on.
 
-## Build and upload
+## Arduino IDE setup
 
-### PlatformIO (recommended)
+1. Install the **Raspberry Pi Pico / RP2040** core by Earle Philhower: in **Preferences → Additional boards manager URLs**, add  
+   `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`  
+   Then **Tools → Board → Boards Manager** and install **Raspberry Pi Pico/RP2040**.
+
+2. **Tools → Board** → **Adafruit QT Py RP2040**.
+
+3. **Tools → USB Stack** → **Adafruit TinyUSB** (required).
+
+4. Install libraries (**Tools → Manage Libraries**): **Adafruit Seesaw Library** and **Adafruit TinyUSB Library** (version compatible with your core; the core also bundles TinyUSB paths when this USB stack is selected).
+
+5. Open `robo-estop-kb.ino` (folder name must match the `.ino` basename).
+
+## Build with arduino-cli
+
+```bash
+arduino-cli core update-index --additional-urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+arduino-cli core install rp2040:rp2040 --additional-urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+arduino-cli lib install "Adafruit Seesaw Library" "Adafruit TinyUSB Library"
+```
+
+Compile and upload (FQBN matches `sketch.json`):
 
 ```bash
 cd /path/to/robo-estop-kb
-pio run
-pio run -t upload
+arduino-cli compile --fqbn rp2040:rp2040:adafruit_qtpy:usbstack=tinyusb .
+arduino-cli upload -p /dev/ttyACM0 --fqbn rp2040:rp2040:adafruit_qtpy:usbstack=tinyusb .
 ```
 
-If your platform uses a different board id (e.g. `pico`), set it in `platformio.ini`:
+Or use the **Makefile**: first-time `make prep` (core) and **`make libs`** (Seesaw + TinyUSB), then `make build` / `make upload` / `make monitor`. Skipping `make libs` causes missing-header errors such as `Adafruit_seesaw.h`.
 
-```ini
-board = pico
-```
-
-Then in the IDE or CLI, choose the **Adafruit QT Py RP2040** board if your platform supports it.
-
-### First-time upload (RP2040 bootloader)
+## First-time upload (RP2040 bootloader)
 
 1. Hold **BOOT** on the QT Py.
 2. Plug in USB (or press Reset while holding BOOT).
 3. Release BOOT when the **RPI-RP2** drive appears.
-4. Copy the built `.uf2` from `.pio/build/<env>/firmware.uf2` onto RPI-RP2.
-5. The board resets and runs the firmware; later uploads can use normal `pio run -t upload`.
+4. Copy the built `.uf2` from the `build/` output folder onto RPI-RP2 (Arduino CLI prints the path after compile).
+5. The board resets and runs the firmware; later uploads can use normal **Upload** or `arduino-cli upload`.
 
-## Dependencies
+## Project layout (standard Arduino sketch)
 
-- **Adafruit Seesaw** – for the Arcade Button 1x4 I2C board  
-- **Adafruit TinyUSB** – USB stack (HID Keyboard + CDC Serial)  
-
-Both are listed in `platformio.ini` `lib_deps` and are installed automatically.
+| File | Purpose |
+|------|---------|
+| `robo-estop-kb.ino` | Main sketch |
+| `build_opt.h` | Compile-time `USB_VID` / `USB_PID` for TinyUSB (Earle core) |
+| `sketch.json` | Default FQBN for Arduino IDE 2 (optional) |
 
 ## USB vendor ID, product ID, and strings
 
-On **Earle Philhower RP2040**, `TinyUSB_Device_Init()` runs **before** `setup()` and calls `TinyUSBDevice.begin()`, so the first enumeration may briefly use the board default (e.g. `239a:80f7` for QT Py RP2040). This firmware registers HID in `setup()`, then calls `setManufacturerDescriptor`, `setProductDescriptor`, `setID`, and **`detach()` / `attach()`** so the host re-enumerates with the composite keyboard + serial device and your chosen IDs.
+On **Earle Philhower RP2040**, `TinyUSB_Device_Init()` runs **before** `setup()` and calls `TinyUSBDevice.begin()`. **`build_opt.h`** sets `USB_VID` / `USB_PID` so the initial device descriptor matches your product. In `setup()`, the sketch calls `setManufacturerDescriptor`, `setProductDescriptor`, `setID`, and **`detach()` / `attach()`** so the host re-enumerates with the composite keyboard + serial device.
 
-Edit **`USB_CUSTOM_VID`** and **`USB_CUSTOM_PID`** (and the string literals) in **`src/main.cpp`** if you want different values. Compile-time `USB_VID` in `platformio.ini` often does **not** affect the framework’s pre-`setup()` `begin()`, so runtime `setID` + re-enumeration is the reliable approach here.
+Edit **`USB_CUSTOM_VID`** / **`USB_CUSTOM_PID`** in **`robo-estop-kb.ino`** and the matching **`#define` values in `build_opt.h`** if you change IDs.
 
 ## Adafruit TinyUSB and uploads
 
-This project uses the **Adafruit TinyUSB** stack (build flag `USE_TINYUSB`). You must call `Serial.begin(115200)` in `setup()` so the USB CDC port is available for automatic upload from the IDE/PlatformIO. If the board does not enter upload mode, hold **BOOT** and press **Reset**, then upload (or copy the `.uf2` to the RPI-RP2 drive).
+You must use **USB Stack: Adafruit TinyUSB** and call `Serial.begin(115200)` in `setup()` so USB CDC is available for uploads. **Do not call `Serial.end()`** on this stack: it resets the whole USB configuration and removes the HID interface.
+
+If the board does not enter upload mode, hold **BOOT** and press **Reset**, then upload (or copy the `.uf2` to the RPI-RP2 drive).
 
 ## License
 

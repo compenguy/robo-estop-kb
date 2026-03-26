@@ -6,11 +6,12 @@
  * four buttons sends a hardcoded key. LED state is driven only by the HID
  * set_report callback (report_id check, then LED bits from report data).
  *
+ * Board: Adafruit QT Py RP2040, Tools -> USB Stack -> Adafruit TinyUSB
+ *
  * Wiring: Connect the Arcade Button 1x4 board to the QT Py via the
  * STEMMA QT connector (I2C: SDA, SCL, GND, VIN).
  */
 
-#include <Arduino.h>
 #include <Wire.h>
 #include "Adafruit_seesaw.h"
 #include "Adafruit_TinyUSB.h"
