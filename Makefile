@@ -1,21 +1,42 @@
-# Delegate to PlatformIO. Default env: adafruit_qtpy_rp2040
-PIO_ENV ?= adafruit_qtpy_rp2040
-UPLOAD_PORT ?= /dev/ttyACM0
-MONITOR_PORT ?= /dev/ttyACM0
+# Bare-metal Rust (thumbv6m). Flash/run: picotool over USB only (no SWD, no RPI-RP2 mount/copy).
+#
+# Pipeline: ELF -> UF2 (elf2uf2-rs) -> picotool load. One-time: make prepare.
 
-.PHONY: all build flash monitor clean
+TARGET ?= thumbv6m-none-eabi
+HOST_TARGET ?= x86_64-unknown-linux-gnu
+PROFILE ?= release
+ELF := target/$(TARGET)/$(PROFILE)/robo-estop-rp2040
+UF2 = $(ELF).uf2
 
-all: build flash monitor
+prepare: prepare-rust prepare-elf2uf2 prepare-picotool-help
+
+prepare-rust:
+	rustup target add $(TARGET)
+
+prepare-elf2uf2:
+	cargo install elf2uf2-rs --locked
+
+prepare-picotool-help:
+	@echo "For make flash / cargo run: install picotool on PATH (e.g. download from https://github.com/raspberrypi/pico-sdk-tools/releases and put in ~/.local/bin or similar)"
+
+all: build
 
 build:
-	pio run -e ${PIO_ENV}
+	$(info CARGO $(PROFILE))
+	@cargo build --$(PROFILE)
 
-flash: | build
-	pio run -e ${PIO_ENV} -t upload --upload-port ${UPLOAD_PORT}
+uf2: build
+	$(info ELF2UF2 $(ELF) $(UF2))
+	@elf2uf2-rs "$(ELF)" "$(UF2)"
 
-monitor: | flash
-	sleep 5
-	pio run -e ${PIO_ENV} -t monitor --monitor-port ${MONITOR_PORT}
+# Flash via picotool (BOOTSEL / USB bootloader).
+flash: uf2
+	$(info PICOTOOL $(UF2))
+	@picotool load "$(UF2)" -x
 
 clean:
-	pio run -e ${PIO_ENV} -t clean
+	$(info CLEAN)
+	@cargo clean
+
+usb-ledctl:
+	cargo build --features host-tools --target $(HOST_TARGET) --bin $@
